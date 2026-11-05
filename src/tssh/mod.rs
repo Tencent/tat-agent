@@ -9,8 +9,7 @@ use self::proxy::register_proxy_handlers;
 use self::pty::register_pty_handlers;
 use self::session::Session;
 use crate::common::evbus;
-use crate::network::types::ws_msg::MsgFormat;
-use crate::network::types::ws_msg::{MsgBase, MsgId, MsgSpec};
+use crate::network::ws::msg::{MsgBase, MsgFormat, MsgId, MsgSpec};
 
 use std::collections::HashMap;
 use std::sync::Arc;

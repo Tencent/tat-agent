@@ -1,7 +1,7 @@
 use super::{Tssh, session::Channel};
 use crate::common::evbus;
-use crate::network::types::ws_msg::{MsgFormat, MsgId};
-use crate::network::types::ws_msg::{MsgSpec, MsgSpecInherit};
+use crate::network::ws::msg::{MsgFormat, MsgId};
+use crate::network::ws::msg::{MsgSpec, MsgSpecInherit};
 
 use std::{future::Future, sync::Arc};
 

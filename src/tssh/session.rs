@@ -1,7 +1,7 @@
 use super::{Tssh, proxy::Proxy, pty::Pty};
 use crate::common::guard::{PreventRestartGuard, prevent_restart};
 use crate::common::{Stopper, Timer};
-use crate::network::types::ws_msg::*;
+use crate::network::ws::msg::*;
 use crate::tssh::handler::HandleMsg;
 use crate::{executor::User, tssh::handler::Handler};
 

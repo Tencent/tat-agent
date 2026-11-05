@@ -1,17 +1,17 @@
-use self::UrlType::{Forward, Invoke, Ws};
-use super::MetadataAdapter;
+use self::UrlType::*;
+use super::http::metadata::MetadataAdapter;
 use crate::common::config;
 use crate::network::mock_enabled;
 
 use std::borrow::Cow;
-use std::net::ToSocketAddrs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use log::info;
+use tokio::net::lookup_host;
 use tokio::sync::OnceCell;
 use url::Url;
 
-const WS_URLS: [&str; 4] = [
+const NOTIFY_URLS: [&str; 4] = [
     "wss://notify.tat-tc.tencent.cn:8186/ws",
     "wss://notify.tat-tc.tencent.com.cn:8186/ws",
     "wss://notify.tat-tc.tencentyun.com:8186/ws",
@@ -33,7 +33,7 @@ const METADATA_URL_MOCK: &str = "http://mock-server:8000";
 const METADATA_URL: &str = "http://metadata.tencentyun.com";
 
 enum UrlType {
-    Ws,
+    Notify,
     Invoke,
     Forward,
 }
@@ -49,14 +49,15 @@ impl UrlType {
         };
         if rins_rg.is_empty() || rins_rg == get_current_region().await {
             // Prioritize internal network for the same region
-            return find_available(self.intranet_urls(), dns_resolve).into();
+            let urls = self.intranet_urls();
+            return find_available(urls, dns_resolve).await.into();
         }
         self.public_url(rins_rg).into()
     }
 
     fn intranet_urls(&self) -> &[&'static str] {
         match self {
-            Ws => &WS_URLS,
+            Notify => &NOTIFY_URLS,
             Invoke => &INVOKE_URLS,
             Forward => &FORWARD_URLS,
         }
@@ -64,7 +65,7 @@ impl UrlType {
 
     fn public_url(&self, region: &str) -> String {
         match self {
-            Ws => format!("wss://{}.notify.tat-tc.tencent.cn:8186/ws", region),
+            Notify => format!("wss://{}.notify.tat-tc.tencent.cn:8186/ws", region),
             Invoke => format!("https://{}.invoke.tat-tc.tencent.cn", region),
             Forward => format!("wss://{}.forward.tat-tc.tencent.cn:443/wsa", region),
         }
@@ -72,16 +73,16 @@ impl UrlType {
 
     async fn config_url(&self) -> Option<&'static str> {
         match self {
-            Ws => config::get_ws_url().await,
+            Notify => config::get_ws_url().await,
             Invoke => config::get_invoke_url().await,
             Forward => config::get_forward_url().await,
         }
     }
 }
 
-pub async fn get_ws_url(region: Option<&str>) -> Cow<'static, str> {
-    let url = Ws.get_available_url(region).await;
-    info!("get_ws_url: {}", url);
+pub async fn get_notify_url(region: Option<&str>) -> Cow<'static, str> {
+    let url = Notify.get_available_url(region).await;
+    info!("get_notify_url: {}", url);
     url
 }
 
@@ -110,24 +111,27 @@ pub fn get_meta_url() -> String {
     METADATA_URL.to_string()
 }
 
-fn dns_resolve(url: &str) -> bool {
+async fn dns_resolve(url: &str) -> bool {
     let url = Url::parse(url).expect("parse failed");
     let host = url.host().expect("host failed").to_string();
-    format!("{}:{}", host, 80).to_socket_addrs().is_ok()
+    lookup_host(format!("{}:{}", host, 80)).await.is_ok()
 }
 
-fn find_available<'a>(urls: &[&'a str], resolver: impl Fn(&str) -> bool) -> &'a str {
+async fn find_available<'a>(urls: &[&'a str], resolver: impl AsyncFn(&str) -> bool) -> &'a str {
     static IDX: AtomicUsize = AtomicUsize::new(0);
     let idx = IDX.load(Ordering::Relaxed);
     // starts from the current idx, wraps around to the beginning of urls
-    let mut iter = urls.iter().enumerate().cycle().skip(idx).take(urls.len());
-    match iter.find(|(_, url)| resolver(url)) {
-        Some((cur, url)) if cur != idx && cur != IDX.swap(cur, Ordering::Relaxed) => {
-            info!("cache index was changed to {}", cur);
-            url
+    for (cur, url) in urls.iter().enumerate().cycle().skip(idx).take(urls.len()) {
+        if !resolver(url).await {
+            continue;
         }
-        _ => urls[idx],
+        if cur != idx && cur != IDX.swap(cur, Ordering::Relaxed) {
+            info!("cache index was changed to {}", cur);
+            return url;
+        }
+        break;
     }
+    urls[idx]
 }
 
 async fn get_register_region() -> Option<&'static str> {
@@ -147,45 +151,45 @@ async fn get_current_region() -> &'static str {
 
 #[cfg(test)]
 mod test {
-    use super::{INVOKE_URLS, WS_URLS};
+    use super::{INVOKE_URLS, NOTIFY_URLS};
     use crate::network::urls::find_available;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU8;
     use std::sync::atomic::Ordering::Relaxed;
 
-    #[test]
-    fn test_find_available_url() {
+    #[tokio::test]
+    async fn test_find_available_url() {
         let resolve_1_cnt = Arc::new(AtomicU8::new(0));
         let count_1 = resolve_1_cnt.clone();
-        let resolve_1 = |url: &str| {
+        let resolve_1 = async |url: &str| {
             count_1.fetch_add(1, Relaxed);
             url.contains("tencentyun.com")
         };
 
         let resolve_2_cnt = Arc::new(AtomicU8::new(0));
         let count_2 = resolve_2_cnt.clone();
-        let resolve_2 = |url: &str| {
+        let resolve_2 = async |url: &str| {
             count_2.fetch_add(1, Relaxed);
             url.contains("tencent.com.cn")
         };
 
         let resolve_3_cnt = Arc::new(AtomicU8::new(0));
         let count_3 = resolve_3_cnt.clone();
-        let resolve_3 = |_url: &str| {
+        let resolve_3 = async |_url: &str| {
             count_3.fetch_add(1, Relaxed);
             false
         };
 
-        let url = find_available(&WS_URLS, resolve_1);
+        let url = find_available(&NOTIFY_URLS, resolve_1).await;
         assert_eq!(url, "wss://notify.tat-tc.tencentyun.com:8186/ws");
         assert_eq!(resolve_1_cnt.load(Relaxed), 3);
 
-        let url = find_available(&INVOKE_URLS, resolve_2);
+        let url = find_available(&INVOKE_URLS, resolve_2).await;
         assert_eq!(url, "https://invoke.tat-tc.tencent.com.cn");
         assert_eq!(resolve_2_cnt.load(Relaxed), 4);
 
         //use last ok, count eq urls len
-        let url = find_available(&INVOKE_URLS, resolve_3);
+        let url = find_available(&INVOKE_URLS, resolve_3).await;
         assert_eq!(url, "https://invoke.tat-tc.tencent.com.cn");
         assert_eq!(resolve_3_cnt.load(Relaxed), 4);
     }

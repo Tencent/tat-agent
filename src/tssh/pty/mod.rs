@@ -1,9 +1,9 @@
 use super::Tssh;
 use super::handler::{DispatchMsg, Handler};
 use super::session::{Channel, Plugin, PluginComp, PluginCtrl, Session};
-use crate::common::{Omit, get_current_username, incomplete_utf8_bytes};
+use crate::common::{Omit, incomplete_utf8_bytes};
 use crate::executor::kill_process_group;
-use crate::network::types::ws_msg::*;
+use crate::network::ws::msg::*;
 use crate::tssh::handler::HandleMsg;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -36,7 +36,6 @@ cfg_if::cfg_if! {
         pub use windows::Pty;
 
         use crate::executor::windows::{resume_as_user, User};
-        use super::PTY_FLAG_ENABLE_BLOCK;
         use tokio::fs::File;
     }
 }
@@ -64,51 +63,28 @@ impl HandleMsg for Handler<Json, PtyStart> {
         let req = &self.request.inner.0;
         let session_id = &self.request.session_id;
         let channel_id = &self.request.channel_id;
-        let mut username = req.user_name.clone();
         let id = &self.request;
-        info!("=>pty_start `{id}`, username: {username}");
+        info!("=>pty_start `{id}`, username: {}", req.username);
 
-        if username.is_empty() {
-            username = get_current_username();
+        if req.username.is_empty() {
+            error!("pty_start `{id}` failed, username is empty");
+            return self.reply_err("username is empty").await;
         }
 
         let comp = if req.no_shell {
             let id = self.request.empty();
+            let username = req.username.clone();
             PluginComp::Nil { username, id }
         } else {
-            #[cfg(windows)]
-            let pty_res = {
-                let mut flag: u32 = 0;
-                if req.init_block {
-                    flag |= PTY_FLAG_ENABLE_BLOCK
-                }
-                Pty::new(&username, req.cols, req.rows, flag, req.cwd.as_deref())
-            };
-
             #[cfg(unix)]
-            let pty_res = {
-                if let Some(Program { program, args }) = req.prog.as_ref() {
-                    info!(
-                        "Pty `{id}` start with program: {}, args: {args:?}",
-                        program.omit(15)
-                    );
-                }
-                Pty::new(
-                    &username,
-                    req.cols,
-                    req.rows,
-                    &req.envs,
-                    &req.prog,
-                    req.cwd.as_deref(),
-                )
-                .await
+            if let Some(p) = req.prog.as_ref() {
+                info!("Pty `{id}` start with program: {p}");
             };
-
-            let pty = match pty_res {
+            let pty = match Pty::new(req).await {
                 Ok(pty) => pty,
                 Err(e) => {
                     error!("pty_start `{id}` failed, open pty err: {e:#}");
-                    return self.reply(PtyError::new(e)).await;
+                    return self.reply_err(e).await;
                 }
             };
             PluginComp::pty(pty, &self.request).await
@@ -129,7 +105,7 @@ impl HandleMsg for Handler<Json, PtyStart> {
         };
 
         if let Err(e) = session.add_channel(channel_id, channel).await {
-            return self.reply(PtyError::new(e)).await;
+            return self.reply_err(e).await;
         }
 
         info!("pty_start `{}` success", id);
@@ -162,10 +138,10 @@ impl HandleMsg for Handler<Json, PtyResize> {
         let channel = &self.channel;
         let Some(pty) = channel.as_ref().unwrap().plugin.try_get_pty() else {
             error!("channel `{}` pty not found", id);
-            return self.reply(PtyError::new("pty not found")).await;
+            return self.reply_err("pty not found").await;
         };
         let d = &self.request.inner.0;
-        if let Err(e) = pty.resize(d.cols, d.rows).await {
+        if let Err(e) = pty.resize(d.cols, d.rows, d.x, d.y).await {
             error!("pty_resize `{}` error: {}", id, e);
         };
     }
@@ -177,12 +153,12 @@ impl HandleMsg for Handler<Json, PtyInput> {
         // info!("=>pty_input `{}`", self.id());
         let data = match STANDARD.decode(&self.request.inner.0.input) {
             Ok(data) => data,
-            Err(e) => return self.reply(PtyError::new(e)).await,
+            Err(e) => return self.reply_err(e).await,
         };
         let channel = &self.channel;
         let Some(pty) = channel.as_ref().unwrap().plugin.try_get_pty() else {
             error!("channel `{}` pty not found", id);
-            return self.reply(PtyError::new("pty not found")).await;
+            return self.reply_err("pty not found").await;
         };
         let mut writer = match pty.get_writer().await {
             Ok(w) => w,
@@ -409,7 +385,7 @@ mod test {
     use super::Pty;
     use crate::common::get_current_username;
     use crate::common::logger::init_test_log;
-    use crate::network::types::ws_msg::{Empty, JsonData, MsgId};
+    use crate::network::ws::msg::{Empty, JsonData, MsgId, PtyStart};
     use crate::tssh::pty::PtyExecCallback;
     use crate::tssh::session::PluginComp;
 
@@ -424,13 +400,19 @@ mod test {
     #[tokio::test]
     async fn test_pty() {
         init_test_log();
-        let username = get_current_username();
-        #[cfg(windows)]
-        let pty = Pty::new(&username, 200, 100, 0, None).unwrap();
-        #[cfg(unix)]
-        let pty = Pty::new(&username, 200, 100, &HashMap::new(), &None, None)
-            .await
-            .unwrap();
+        let param = PtyStart {
+            username: get_current_username(),
+            prog: None,
+            cols: 200,
+            rows: 100,
+            x: 0,
+            y: 0,
+            init_block: false,
+            no_shell: false,
+            envs: HashMap::new(),
+            cwd: None,
+        };
+        let pty = Pty::new(&param).await.unwrap();
         let mut reader = pty.get_reader().await.unwrap();
         let mut writer = pty.get_writer().await.unwrap();
 

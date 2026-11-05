@@ -8,7 +8,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Mutex, MutexGuard};
 use url::Url;
 
-use crate::network::urls::get_ws_url;
+use crate::network::urls::get_notify_url;
 
 const MAX_PARALLELISM: usize = 8;
 static MACHINE_ID: LazyLock<Result<String>> = LazyLock::new(get_machine_id);
@@ -23,7 +23,7 @@ pub async fn system() -> MutexGuard<'static, System> {
 
 pub async fn local_ip(region: &str) -> Result<String> {
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
-    let url = Url::parse(&get_ws_url(Some(region)).await)?;
+    let url = Url::parse(&get_notify_url(Some(region)).await)?;
     let host = url.host().expect("invalid ws url").to_string();
     let port = url.port().unwrap_or(443);
     socket.connect((host, port)).await?;

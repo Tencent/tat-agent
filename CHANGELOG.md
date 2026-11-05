@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.3] - 2026-11-04
+
+### Changed
+
+- Support pixel dimensions in PtyStart / PtyResize.
+- Flush before sync_data so background write errors are not silently lost.
+- Refactor network module for improved architecture and extensibility.
+- Report download diagnostics on md5 mismatch.
+
 ## [1.2.2] - 2026-07-27
 
 ### Changed

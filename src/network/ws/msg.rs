@@ -1,17 +1,17 @@
-use crate::common::get_current_username;
+use crate::common::{Omit, get_current_username};
 use crate::tssh::{WS_BIN_MSG, WS_TXT_MSG};
 
 use std::collections::HashMap;
 use std::fmt::{self, Display, Formatter};
-use std::{io::Cursor, marker::PhantomData};
+use std::marker::PhantomData;
 
 use anyhow::{Context, Result};
-use bson::Document;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub const EVENT_KICK: &str = "kick";
 pub const EVENT_CHECK_UPDATE: &str = "CheckUpdate";
 pub const EVENT_FORCE_RESTART: &str = "ForceRestart";
+pub const EVENT_CONNECT_FORWARD: &str = "ConnectForward";
 
 /// Generic message envelope sent over the WebSocket transport.
 #[derive(Serialize, Deserialize, Debug)]
@@ -20,6 +20,13 @@ pub struct MsgBase<T> {
     pub r#type: String,
     pub seq: u64,
     pub data: T,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "PascalCase")]
+pub struct MsgTypeParser<'a> {
+    #[serde(borrow)]
+    pub r#type: &'a str,
 }
 
 /// A message with a format-tagged session/channel identifier.
@@ -159,19 +166,11 @@ impl MsgFormat for Bson {
     }
 
     fn parse<T: DeserializeOwned>(data: Vec<u8>) -> Result<Msg<Self, T>> {
-        let doc = Document::from_reader(&mut Cursor::new(data))
-            .context("parse BSON from_reader failed")?;
-        bson::from_document::<Msg<Self, T>>(doc).context("parse BSON from_document failed")
+        bson::from_slice::<Msg<Self, T>>(&data).context("parse BSON from_slice failed")
     }
 
     fn to_bytes<T: Serialize>(msg: &Msg<Self, T>) -> Vec<u8> {
-        let mut data = Vec::new();
-        let _ = bson::to_bson(msg)
-            .expect("BSON serialize to_bson failed")
-            .as_document()
-            .expect("BSON serialize as_document failed")
-            .to_writer(&mut data);
-        data
+        bson::to_vec(msg).expect("BSON serialize failed")
     }
 
     fn err<T, E: ToString>(e: E) -> Self::Err<T> {
@@ -186,12 +185,16 @@ pub struct Empty;
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "PascalCase")]
 pub struct PtyStart {
-    #[serde(default = "get_current_username")]
-    pub user_name: String,
+    #[serde(default = "get_current_username", rename = "UserName")]
+    pub username: String,
     #[serde(flatten)]
     pub prog: Option<Program>,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, rename = "Xpixel")]
+    pub x: u16,
+    #[serde(default, rename = "Ypixel")]
+    pub y: u16,
     #[serde(default)]
     pub init_block: bool,
     #[serde(default)]
@@ -208,6 +211,12 @@ pub struct Program {
     pub args: Vec<String>,
 }
 
+impl Display for Program {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}, args: {:?}", self.program.omit(15), self.args)
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "PascalCase")]
 pub struct PtyInput {
@@ -219,6 +228,10 @@ pub struct PtyInput {
 pub struct PtyResize {
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, rename = "Xpixel")]
+    pub x: u16,
+    #[serde(default, rename = "Ypixel")]
+    pub y: u16,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -479,8 +492,16 @@ pub struct ProxyClose {
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "PascalCase")]
-pub struct ConnectForwardData {
-    pub session_id: String,
+pub struct Kick<'a> {
+    #[serde(borrow, rename = "InvocationTaskID")]
+    pub invocation_task_id: &'a str,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "PascalCase")]
+pub struct ConnectForward<'a> {
+    #[serde(borrow)]
+    pub session_id: &'a str,
 }
 
 /// Metadata for a message type: its event name, whether it requires a channel,

@@ -1,7 +1,7 @@
 use super::Tssh;
 use super::handler::Handler;
 use super::session::{Channel, Plugin, PluginComp, PluginCtrl, Session};
-use crate::network::types::ws_msg::*;
+use crate::network::ws::msg::*;
 use crate::tssh::handler::{DispatchMsg, HandleMsg};
 
 use std::{sync::Arc, time::Duration};

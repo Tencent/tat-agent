@@ -1,5 +1,5 @@
-use crate::network::HttpRequester;
-use crate::network::types::http_msg::GetTmpCredentialResponse;
+use super::HttpRequester;
+use super::msg::GetTmpCredentialResponse;
 
 use anyhow::Result;
 use log::{error, info};

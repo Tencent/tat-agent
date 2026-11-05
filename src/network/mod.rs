@@ -1,26 +1,14 @@
-mod requester;
-pub mod types {
-    pub mod http_msg;
-    pub mod ws_msg;
-}
+pub mod http;
 pub mod urls;
 pub mod ws;
-mod adapter {
-    pub mod cos_adapter;
-    pub mod invoke_adapter;
-    pub mod metadata_adapter;
-}
 
-pub use self::adapter::cos_adapter::COSAdapter;
-pub use self::adapter::invoke_adapter::{Invoke, InvokeAdapter};
-pub use self::adapter::metadata_adapter::MetadataAdapter;
-pub use self::requester::HttpRequester;
-use crate::common::config::{clear_register_info, get_register_info, save_register_info};
-use crate::common::sysinfo::{
-    cpu_arch, hostname, kernel_name, kernel_version, local_ip, machine_id, os_version, uptime_secs,
-};
-use crate::common::{gen_rand_str_with, get_now_secs};
-use crate::network::types::http_msg::Tag;
+use crate::common::config::{RegisterInfo, clear_register_info};
+use crate::common::config::{get_register_info, save_register_info};
+use crate::common::sysinfo::{cpu_arch, hostname, kernel_name, kernel_version};
+use crate::common::sysinfo::{local_ip, machine_id, os_version, uptime_secs};
+use crate::common::{Opts, gen_rand_str_with, get_now_secs};
+use crate::network::http::invoke::{Invoke, InvokeAdapter};
+use crate::network::http::msg::Tag;
 
 use std::{env, process};
 
@@ -30,6 +18,7 @@ use log::{error, info};
 use reqwest::header::{HeaderMap, HeaderValue};
 use rsa::{RsaPrivateKey, pkcs1::DecodeRsaPrivateKey, pkcs1v15::Pkcs1v15Sign};
 use sha1::{Digest, Sha1};
+use tokio::sync::OnceCell;
 
 const VPCID_HEADER: &str = "Tat-Vpcid";
 const VIP_HEADER: &str = "Tat-Vip";
@@ -41,6 +30,14 @@ const WS_OS_VERSION_HEADER: &str = "Tat-OSVersion";
 const WS_CPU_ARCH_HEADER: &str = "Tat-CPUArch";
 const WS_UPTIME_HEADER: &str = "Tat-UptimeSecs";
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub async fn run() {
+    if Opts::get_opts().server_mode {
+        return ws::work_as_server().await;
+    }
+    ws::forward::register_connect_forward().await;
+    ws::notify::run().await;
+}
 
 fn mock_enabled() -> bool {
     env::var("MOCK_ENABLE").is_ok()
@@ -59,31 +56,43 @@ async fn build_extra_headers() -> HeaderMap {
         HeaderValue::from_str(s).expect("build head failed")
     }
 
-    let mut headers = HeaderMap::new();
-    headers.insert(WS_VERSION_HEADER, HeaderValue::from_static(AGENT_VERSION));
-    headers.insert(PID_HEADER, HeaderValue::from(process::id()));
-    headers.insert(WS_KERNEL_NAME_HEADER, value(&kernel_name()));
-    headers.insert(WS_KERNEL_VERSION_HEADER, value(&kernel_version()));
-    headers.insert(WS_OS_VERSION_HEADER, value(&os_version()));
-    headers.insert(WS_CPU_ARCH_HEADER, value(&cpu_arch()));
+    static FIXED: OnceCell<(HeaderMap, Option<(&RegisterInfo, RsaPrivateKey)>)> =
+        OnceCell::const_new();
+
+    let (fixed_headers, signer) = FIXED
+        .get_or_init(|| async {
+            let mut headers = HeaderMap::new();
+            headers.insert(WS_VERSION_HEADER, HeaderValue::from_static(AGENT_VERSION));
+            headers.insert(PID_HEADER, HeaderValue::from(process::id()));
+            headers.insert(WS_KERNEL_NAME_HEADER, value(&kernel_name()));
+            headers.insert(WS_KERNEL_VERSION_HEADER, value(&kernel_version()));
+            headers.insert(WS_OS_VERSION_HEADER, value(&os_version()));
+            headers.insert(WS_CPU_ARCH_HEADER, value(&cpu_arch()));
+            if mock_enabled() {
+                headers.insert(VPCID_HEADER, value(&mock_vpcid()));
+                headers.insert(VIP_HEADER, value(&mock_vip()));
+            }
+            let Some(record) = get_register_info().await else {
+                if let Ok(mid) = machine_id() {
+                    headers.insert("MachineId", value(mid));
+                }
+                return (headers, None);
+            };
+            let Ok(private_key) = RsaPrivateKey::from_pkcs1_pem(&record.private_key) else {
+                return (headers, None);
+            };
+            headers.insert("MachineId", value(&record.machine_id));
+            headers.insert("InstanceId", value(&record.instance_id));
+            (headers, Some((record, private_key)))
+        })
+        .await;
+
+    let mut headers = fixed_headers.clone();
     headers.insert(WS_UPTIME_HEADER, HeaderValue::from(uptime_secs()));
 
-    if mock_enabled() {
-        headers.insert(VPCID_HEADER, value(&mock_vpcid()));
-        headers.insert(VIP_HEADER, value(&mock_vip()));
-    }
-
-    let Some(record) = get_register_info().await else {
-        if let Ok(mid) = machine_id() {
-            headers.insert("MachineId", value(mid));
-        }
+    let Some((record, private_key)) = signer else {
         return headers;
     };
-    let Ok(private_key) = RsaPrivateKey::from_pkcs1_pem(&record.private_key) else {
-        return headers;
-    };
-    headers.insert("MachineId", value(&record.machine_id));
-    headers.insert("InstanceId", value(&record.instance_id));
 
     let rand_key = gen_rand_str_with(32);
     headers.insert("RandomKey", value(&rand_key));

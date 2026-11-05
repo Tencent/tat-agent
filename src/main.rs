@@ -41,7 +41,7 @@ fn main() {
                 executor::run().await;
                 tssh::run().await;
                 ontime::run().await;
-                network::ws::run().await;
+                network::run().await;
             });
     });
 }

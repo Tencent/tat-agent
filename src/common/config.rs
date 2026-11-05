@@ -1,7 +1,7 @@
 use crate::common::update_file_permission;
 
 use anyhow::{Context, Result};
-use log::warn;
+use log::info;
 use serde::{Deserialize, Serialize};
 use tokio::fs::{File, read_to_string};
 use tokio::io::AsyncWriteExt;
@@ -53,7 +53,7 @@ async fn load_config() -> &'static Config {
             .await
             .context("read config file failed")
             .and_then(|s| serde_json::from_str::<Config>(&s).context("serde_json failed"))
-            .map_err(|e| warn!("load config: {e:#}"))
+            .map_err(|e| info!("load config: {e:#}"))
             .unwrap_or_default()
     })
     .await
@@ -94,6 +94,7 @@ async fn save_config(config: &Config) -> Result<()> {
     let json_str = serde_json::to_string(config).context("serde")?;
     let mut file = File::create(CONFIG_DAT).await.context("create")?;
     file.write_all(json_str.as_bytes()).await.context("write")?;
+    file.flush().await.context("flush")?;
     file.sync_data().await.context("sync")?;
     update_file_permission(CONFIG_DAT);
     Ok(())

@@ -7,11 +7,12 @@ use hmac::{Hmac, Mac};
 use log::info;
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, DATE, HOST};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use reqwest::{Body, Client};
 use sha1::{Digest, Sha1};
 use tokio::{fs::File, io::AsyncSeekExt};
 use url::Url;
 use urlencoding::encode;
+
+use super::HttpRequester;
 
 pub struct COSAdapter<'a> {
     secret_id: &'a str,
@@ -19,7 +20,6 @@ pub struct COSAdapter<'a> {
     token: &'a str,
     endpoint: &'a str,
     host: String,
-    client: Client,
 }
 
 impl<'a> COSAdapter<'a> {
@@ -37,7 +37,6 @@ impl<'a> COSAdapter<'a> {
             token,
             endpoint,
             host,
-            client: Client::new(),
         })
     }
 
@@ -67,12 +66,9 @@ impl<'a> COSAdapter<'a> {
         headers.insert("x-cos-security-token", self.token.parse()?);
         info!("{}", authorization);
 
-        let body = Body::from(file);
-        let resp = self
-            .client
-            .put(format!("{}{}", self.endpoint, object_name))
+        let resp = HttpRequester::put(&format!("{}{}", self.endpoint, object_name), file)
+            .timeout(u64::MAX)
             .headers(headers)
-            .body(body)
             .send()
             .await?;
 

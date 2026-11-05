@@ -1,10 +1,15 @@
+pub mod cos;
+pub mod invoke;
+pub mod metadata;
+pub mod msg;
+
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Result;
 use log::{error, info, warn};
-use reqwest::header::{self, HeaderMap, HeaderValue};
-use reqwest::{Client, ClientBuilder, RequestBuilder, Response};
+use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::{Body, Client, ClientBuilder, RequestBuilder, Response};
 use serde::Serialize;
 
 const HTTP_REQUEST_TIMEOUT: u64 = 5;
@@ -35,6 +40,10 @@ impl HttpRequester {
         Self::new(HTTP_CLIENT.post(url).body(body))
     }
 
+    pub fn put(url: &str, body: impl Into<Body>) -> Self {
+        Self::new(HTTP_CLIENT.put(url).body(body))
+    }
+
     pub fn timeout(self, timeout: u64) -> Self {
         let rb = self.rb.timeout(Duration::from_secs(timeout));
         Self { rb, ..self }
@@ -54,7 +63,7 @@ impl HttpRequester {
     }
 
     pub async fn send(self) -> Result<Response> {
-        let rb = self.rb.header(header::CONNECTION, "close");
+        let rb = self.rb;
         let total = self.retries + 1;
 
         for i in 1..total {

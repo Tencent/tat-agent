@@ -11,6 +11,7 @@ use crate::common::{str2wsz, wsz2string};
 use crate::executor::windows::{
     User, anon_pipe, configure_command, init_powershell_command, kill_process_group, load_envs,
 };
+use crate::network::ws::msg::PtyStart;
 use crate::tssh::{PTY_FLAG_ENABLE_BLOCK, PTY_INSPECT_WRITE, session::PluginComp};
 
 use std::ffi::OsStr;
@@ -53,8 +54,17 @@ pub struct Pty {
 }
 
 impl Pty {
-    pub fn new(username: &str, cols: u16, rows: u16, flag: u32, cwd: Option<&str>) -> Result<Pty> {
-        let (mut pty_ptr, user) = openpty(username, cols, rows, cwd)?;
+    pub async fn new(param: &PtyStart) -> Result<Pty> {
+        let mut flag: u32 = 0;
+        if param.init_block {
+            flag |= PTY_FLAG_ENABLE_BLOCK
+        }
+        let (mut pty_ptr, user) = openpty(
+            &param.username,
+            param.cols,
+            param.rows,
+            param.cwd.as_deref(),
+        )?;
         let writer = unsafe {
             let conin_name = winpty_conin_name(pty_ptr.as_mut());
             let empty_handle = 0 as HANDLE;
@@ -81,7 +91,7 @@ impl Pty {
         })
     }
 
-    pub async fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+    pub async fn resize(&self, cols: u16, rows: u16, _: u16, _: u16) -> Result<()> {
         unsafe {
             winpty_set_size(
                 self.pty_ptr.lock().await.as_mut(),

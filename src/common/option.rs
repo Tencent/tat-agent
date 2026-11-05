@@ -1,5 +1,5 @@
 use crate::executor::execute_arg_command;
-use crate::network::types::http_msg::{InvocationNormalTask, Tag};
+use crate::network::http::msg::{InvocationNormalTask, Tag};
 use crate::network::{register, unregister};
 
 use std::{process::exit, sync::LazyLock};
@@ -10,6 +10,10 @@ use clap::{Args, Parser, Subcommand};
 #[derive(Parser, Debug)]
 #[clap(author, version, about, long_about = None)]
 pub struct Opts {
+    /// Work as pty server (for debug)
+    #[clap(short, long)]
+    pub server_mode: bool,
+
     /// Use console as log appender
     #[clap(short, long)]
     pub console_log: bool,

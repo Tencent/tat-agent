@@ -1,5 +1,5 @@
 use crate::common::sysinfo::system;
-use crate::network::InvokeAdapter;
+use crate::network::http::invoke::InvokeAdapter;
 use crate::ontime::self_update::restart;
 
 use std::collections::VecDeque;

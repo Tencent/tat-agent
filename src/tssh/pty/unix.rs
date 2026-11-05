@@ -1,10 +1,9 @@
 use super::{PtyExecCallback, execute_stream};
 use crate::EXE_DIR;
 use crate::executor::unix::{User, configure_command, init_command, load_envs};
-use crate::network::types::ws_msg::Program;
+use crate::network::ws::msg::PtyStart;
 use crate::tssh::{PTY_INSPECT_READ, session::PluginComp};
 
-use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fs::File as StdFile;
 use std::io::{Read, Write};
@@ -35,15 +34,8 @@ pub struct Pty {
 }
 
 impl Pty {
-    pub async fn new(
-        username: &str,
-        cols: u16,
-        rows: u16,
-        envs: &HashMap<String, String>,
-        prog: &Option<Program>,
-        cwd: Option<&str>,
-    ) -> Result<Pty> {
-        let user = Arc::new(User::new(username)?);
+    pub async fn new(param: &PtyStart) -> Result<Pty> {
+        let user = Arc::new(User::new(&param.username)?);
         let shell_path = user.shell();
         let shell_name: &str = &shell_path
             .file_name()
@@ -51,11 +43,17 @@ impl Pty {
             .to_string_lossy();
 
         let home_path = user.home_dir().to_str().unwrap_or("/tmp");
-        let work_dir = cwd.unwrap_or(home_path);
-        let local_envs = load_envs(username, home_path, &shell_path.to_string_lossy()).await;
-        let (master, slave) = openpty(&user, cols, rows)?;
+        let work_dir = param.cwd.as_deref().unwrap_or(home_path);
+        let local_envs = load_envs(&param.username, home_path, &shell_path.to_string_lossy()).await;
+        let size = winsize {
+            ws_col: param.cols,
+            ws_row: param.rows,
+            ws_xpixel: param.x,
+            ws_ypixel: param.y,
+        };
+        let (master, slave) = openpty(&user, size)?;
 
-        let (program, args): (&str, &[String]) = match prog {
+        let (program, args): (&str, &[String]) = match &param.prog {
             Some(p) => (&p.program, &p.args),
             None if LOGIN_SHELL_SUPPORTED.contains(&shell_name) => (shell_name, &["-l".to_owned()]),
             None => (shell_name, &[]),
@@ -88,7 +86,7 @@ impl Pty {
             .stdin(slave.try_clone().expect(""))
             .stdout(slave.try_clone().expect(""))
             .stderr(slave.try_clone().expect(""))
-            .envs(local_envs.iter().chain(envs))
+            .envs(local_envs.iter().chain(&param.envs))
             .current_dir(work_dir)
             .spawn()?;
 
@@ -99,11 +97,11 @@ impl Pty {
             let tty_name_c = ttyname(slave.as_raw_fd());
             CStr::from_ptr(tty_name_c).to_string_lossy().to_string()
         };
-        call_utmpx(&tty_name, username, pid, sid, utmx_type).await;
+        call_utmpx(&tty_name, &param.username, pid, sid, utmx_type).await;
 
         // Kill terminal process when Pty is dropped
         let (send, mut recv) = channel::<()>();
-        let username = username.to_owned();
+        let username = param.username.clone();
         tokio::spawn(async move {
             tokio::select! {
                 biased;
@@ -123,12 +121,12 @@ impl Pty {
         })
     }
 
-    pub async fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+    pub async fn resize(&self, cols: u16, rows: u16, x: u16, y: u16) -> Result<()> {
         let size = winsize {
             ws_row: rows,
             ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+            ws_xpixel: x,
+            ws_ypixel: y,
         };
         if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) == 0 } {
             return Ok(());
@@ -326,16 +324,9 @@ impl PluginComp {
     }
 }
 
-fn openpty(user: &User, cols: u16, rows: u16) -> Result<(Arc<AsyncFd<OwnedFd>>, StdFile)> {
+fn openpty(user: &User, size: winsize) -> Result<(Arc<AsyncFd<OwnedFd>>, StdFile)> {
     let mut master: RawFd = -1;
     let mut slave: RawFd = -1;
-
-    let size = winsize {
-        ws_col: cols,
-        ws_row: rows,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
 
     unsafe {
         if 0 != libc::openpty(
@@ -410,7 +401,7 @@ fn audit_setloginuid(uid: uid_t) -> io::Result<()> {
 mod tests {
     use crate::{
         common::get_current_username,
-        network::types::ws_msg::{Empty, JsonData, MsgId},
+        network::ws::msg::{Empty, JsonData, MsgId},
         tssh::session::PluginComp,
     };
 

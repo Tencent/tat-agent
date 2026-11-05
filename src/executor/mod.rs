@@ -11,9 +11,9 @@ pub use self::unix::{User, kill_process_group};
 pub use self::windows::{User, kill_process_group};
 use crate::common::guard::prevent_restart;
 use crate::common::{Stopper, evbus, get_now_secs};
-use crate::network::types::http_msg::*;
-use crate::network::types::ws_msg::EVENT_KICK;
-use crate::network::{Invoke, InvokeAdapter};
+use crate::network::http::invoke::{Invoke, InvokeAdapter};
+use crate::network::http::msg::*;
+use crate::network::ws::msg::EVENT_KICK;
 
 use std::collections::{HashMap, HashSet};
 use std::process::exit;
@@ -107,7 +107,7 @@ impl Executor {
         let Some(stopper) = self.running.lock().await.remove(&cancel.invocation_task_id) else {
             return false;
         };
-        info!("task `{}` cancel begin", &cancel.invocation_task_id);
+        info!("task `{}` cancel begin", cancel.invocation_task_id);
         stopper.stop().await;
         true
     }
@@ -192,7 +192,7 @@ pub async fn execute_arg_command(task: InvocationNormalTask) {
 #[cfg(test)]
 pub mod test {
     use super::{task::*, *};
-    use crate::{EXE_DIR, common::*, network::*};
+    use crate::{EXE_DIR, common::*};
 
     use std::{future::pending, iter::repeat_n, sync::Arc};
 

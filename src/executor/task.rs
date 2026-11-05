@@ -1,9 +1,9 @@
 use super::{User, kill_process_group};
 use crate::EXE_DIR;
 use crate::common::{cbs_exist, create_file_with_parents, get_now_secs, incomplete_utf8_bytes};
-use crate::network::types::http_msg::InvocationNormalTask;
+use crate::network::http::msg::InvocationNormalTask;
+use crate::network::http::{cos::COSAdapter, invoke::Invoke, metadata::MetadataAdapter};
 use crate::network::urls::get_meta_url;
-use crate::network::{COSAdapter, Invoke, MetadataAdapter};
 
 use std::fmt::{self, Display, Write};
 use std::mem::{swap, take};
@@ -284,7 +284,12 @@ impl TaskInfo {
         let path = self.script_path()?;
         let mut script = create_file_with_parents(path).await?;
         script.write_all(content).await.context("write")?;
+        script.flush().await.context("flush")?;
         script.sync_data().await.context("sync")?;
+
+        if script.metadata().await.context("metadata")?.len() != content.len() as u64 {
+            bail!("script len mismatch, maybe no space left on device")
+        }
 
         #[cfg(unix)]
         self.set_permissions_recursively().await?;

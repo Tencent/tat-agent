@@ -1,5 +1,5 @@
 use super::handler::Handler;
-use crate::network::types::ws_msg::*;
+use crate::network::ws::msg::*;
 use crate::tssh::handler::{DispatchMsg, HandleMsg};
 
 use std::fs::{Metadata, create_dir, create_dir_all};
@@ -243,18 +243,18 @@ impl HandleMsg for Handler<Bson, WriteFileReq> {
             None => SeekFrom::End(0),
         };
 
-        if let Err(e) = file.seek(pos).await {
-            return self.reply_err(e).await;
-        }
+        let ops = async {
+            file.seek(pos).await?;
+            file.write_all(data).await?;
+            file.flush().await?;
+            file.sync_data().await?;
+            std::io::Result::Ok(())
+        };
 
-        if let Err(e) = file.write_all(data).await {
-            return self.reply_err(e).await;
-        }
-
-        match file.sync_data().await {
+        match ops.await {
             Ok(_) => self.reply(WriteFileResp { length: data.len() }).await,
             Err(e) => self.reply_err(e).await,
-        };
+        }
     }
 }
 
