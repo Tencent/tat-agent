@@ -7,14 +7,18 @@ use crate::common::evbus;
 use crate::network::http::invoke::InvokeAdapter;
 use crate::network::ws::msg::{EVENT_CHECK_UPDATE, EVENT_FORCE_RESTART};
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::{thread, time::Duration};
 
+use rand::{Rng, thread_rng};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
-const UPDATE_CHECK_INVL: Duration = Duration::from_secs(2 * 60 * 60); // 2 hours
 const LEAK_CHECK_INVL: Duration = Duration::from_secs(10);
+const UPDATE_CHECK_INVL: Duration = Duration::from_hours(2);
+const UPDATE_CHECK_FIRST_INVL_RANGE: Range<Duration> =
+    Duration::from_hours(1)..Duration::from_hours(3);
 
 pub async fn run() {
     let (update_notify, restart_notify) = <(Arc<Notify>, Arc<Notify>) as Default>::default();
@@ -35,9 +39,12 @@ async fn ontime_thread(update: Arc<Notify>, restart: Arc<Notify>) {
 }
 
 async fn check_update_interval(notify: Arc<Notify>) {
+    // at startup, then 1~3h (random) later, then 2h after each check
+    let mut delay = thread_rng().gen_range(UPDATE_CHECK_FIRST_INVL_RANGE);
     loop {
         check_update().await;
-        let _ = timeout(UPDATE_CHECK_INVL, notify.notified()).await;
+        let _ = timeout(delay, notify.notified()).await; // notify: check early
+        delay = UPDATE_CHECK_INVL;
     }
 }
 

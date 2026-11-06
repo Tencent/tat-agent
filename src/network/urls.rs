@@ -6,6 +6,7 @@ use crate::network::mock_enabled;
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use futures::stream::{FuturesUnordered, StreamExt};
 use log::info;
 use tokio::net::lookup_host;
 use tokio::sync::OnceCell;
@@ -31,6 +32,7 @@ const FORWARD_URLS: [&str; 4] = [
 ];
 const METADATA_URL_MOCK: &str = "http://mock-server:8000";
 const METADATA_URL: &str = "http://metadata.tencentyun.com";
+const NO_CACHE: usize = usize::MAX;
 
 enum UrlType {
     Notify,
@@ -118,20 +120,33 @@ async fn dns_resolve(url: &str) -> bool {
 }
 
 async fn find_available<'a>(urls: &[&'a str], resolver: impl AsyncFn(&str) -> bool) -> &'a str {
-    static IDX: AtomicUsize = AtomicUsize::new(0);
+    static IDX: AtomicUsize = AtomicUsize::new(NO_CACHE);
+
     let idx = IDX.load(Ordering::Relaxed);
-    // starts from the current idx, wraps around to the beginning of urls
-    for (cur, url) in urls.iter().enumerate().cycle().skip(idx).take(urls.len()) {
-        if !resolver(url).await {
+    if let Some(&url) = urls.get(idx)
+        && resolver(url).await
+    {
+        return url;
+    }
+    let resolver = &resolver;
+    let mut probes: FuturesUnordered<_> = urls
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != idx)
+        .map(|(i, &url)| async move { (i, url, resolver(url).await) })
+        .collect();
+    while let Some((cur, url, ok)) = probes.next().await {
+        if !ok {
             continue;
         }
-        if cur != idx && cur != IDX.swap(cur, Ordering::Relaxed) {
+        if cur != IDX.swap(cur, Ordering::Relaxed) {
             info!("cache index was changed to {}", cur);
-            return url;
         }
-        break;
+        return url;
     }
-    urls[idx]
+    // only clear if no other caller has updated it meanwhile
+    let _ = IDX.compare_exchange(idx, NO_CACHE, Ordering::Relaxed, Ordering::Relaxed);
+    *urls.get(idx).unwrap_or(&urls[0])
 }
 
 async fn get_register_region() -> Option<&'static str> {
@@ -152,45 +167,20 @@ async fn get_current_region() -> &'static str {
 #[cfg(test)]
 mod test {
     use super::{INVOKE_URLS, NOTIFY_URLS};
-    use crate::network::urls::find_available;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicU8;
-    use std::sync::atomic::Ordering::Relaxed;
+    use crate::network::urls::{FORWARD_URLS, find_available};
 
     #[tokio::test]
     async fn test_find_available_url() {
-        let resolve_1_cnt = Arc::new(AtomicU8::new(0));
-        let count_1 = resolve_1_cnt.clone();
-        let resolve_1 = async |url: &str| {
-            count_1.fetch_add(1, Relaxed);
-            url.contains("tencentyun.com")
-        };
-
-        let resolve_2_cnt = Arc::new(AtomicU8::new(0));
-        let count_2 = resolve_2_cnt.clone();
-        let resolve_2 = async |url: &str| {
-            count_2.fetch_add(1, Relaxed);
-            url.contains("tencent.com.cn")
-        };
-
-        let resolve_3_cnt = Arc::new(AtomicU8::new(0));
-        let count_3 = resolve_3_cnt.clone();
-        let resolve_3 = async |_url: &str| {
-            count_3.fetch_add(1, Relaxed);
-            false
-        };
-
+        let resolve_1 = async |url: &str| url.contains("tencentyun.com");
         let url = find_available(&NOTIFY_URLS, resolve_1).await;
         assert_eq!(url, "wss://notify.tat-tc.tencentyun.com:8186/ws");
-        assert_eq!(resolve_1_cnt.load(Relaxed), 3);
 
+        let resolve_2 = async |url: &str| url.contains("tencent.com.cn");
         let url = find_available(&INVOKE_URLS, resolve_2).await;
         assert_eq!(url, "https://invoke.tat-tc.tencent.com.cn");
-        assert_eq!(resolve_2_cnt.load(Relaxed), 4);
 
-        //use last ok, count eq urls len
-        let url = find_available(&INVOKE_URLS, resolve_3).await;
-        assert_eq!(url, "https://invoke.tat-tc.tencent.com.cn");
-        assert_eq!(resolve_3_cnt.load(Relaxed), 4);
+        let resolve_3 = async |_url: &str| false;
+        let url = find_available(&FORWARD_URLS, resolve_3).await;
+        assert_eq!(url, "wss://forward.tat-tc.tencent.com.cn:8943/wsa");
     }
 }

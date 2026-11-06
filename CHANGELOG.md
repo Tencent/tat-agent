@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.4] - 2026-11-06
+
+### Changed
+
+- Fix find_available returns stale url under concurrent index update.
+- Resolve candidate urls concurrently in find_available.
+- Randomize delay of the second self-update check to 1~3h.
+
 ## [1.2.3] - 2026-11-04
 
 ### Changed
